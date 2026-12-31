@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { supabase } from "@/lib/supabaseBrowser";
 import { requireUser } from "@/lib/requireUser";
+import { formatRate } from "@/lib/utils";
 
 import { PageShell } from "@/components/app/page-shell";
 import { PageHeader } from "@/components/app/page-header";
@@ -39,7 +40,7 @@ type BookingRow = {
   status: BookingStatus;
   start_time: string;
   end_time: string;
-  pet: { name: string }[] | null;
+  pet: { name: string } | null;
 };
 type ReviewSummary = {
   rating: number | null;
@@ -95,10 +96,7 @@ export default function ProviderDashboardPage() {
             service_type,
             status,
             start_time,
-            end_time,
-            pet:pet_id (
-              name
-            )
+            end_time
           `
           )
           .eq("provider_profile_id", providerProfile.id)
@@ -107,7 +105,17 @@ export default function ProviderDashboardPage() {
         if (bookingsError) {
           console.error("Error loading provider bookings:", bookingsError);
         } else {
-          setBookings((bookingsData || []) as BookingRow[]);
+          const rows = bookingsData || [];
+          const { data: petRows, error: petError } = await supabase.rpc(
+            "get_provider_booking_pets",
+            { booking_ids: rows.map((booking) => booking.id) }
+          );
+          if (petError) console.error("Error loading booked pets:", petError);
+          const pets = new Map((petRows || []).map((pet) => [pet.booking_id, pet]));
+          setBookings(rows.map((booking) => ({
+            ...booking,
+            pet: pets.get(booking.id) ?? null,
+          })) as BookingRow[]);
         }
 
         const { data: reviewsData, error: reviewsError } = await supabase
@@ -295,7 +303,7 @@ export default function ProviderDashboardPage() {
               <p className="text-sm text-foreground">
                 Base rate:{" "}
                 <span className="font-medium">
-                  ${provider.hourly_rate.toFixed(0)}
+                  {formatRate(provider.hourly_rate)}
                 </span>{" "}
                 per hour
               </p>
@@ -348,7 +356,7 @@ export default function ProviderDashboardPage() {
             <CardContent>
               <ul className="space-y-3">
                 {upcoming.map((b, index) => {
-                  const petInfo = b.pet?.[0] ?? null;
+                  const petInfo = b.pet;
                   return (
                     <motion.li
                       key={b.id}

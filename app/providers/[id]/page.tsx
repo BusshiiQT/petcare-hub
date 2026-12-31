@@ -4,6 +4,16 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseBrowser";
 import { requireUser } from "@/lib/requireUser";
+import { formatRate } from "@/lib/utils";
+import {
+  addDays,
+  fitsAvailability,
+  isValidTimeZone,
+  slotTimes,
+  timeZoneLabel,
+  wallClock,
+  zonedTimeToInstant,
+} from "@/lib/booking-time";
 
 import { PageShell } from "@/components/app/page-shell";
 import { PageHeader } from "@/components/app/page-header";
@@ -24,6 +34,7 @@ type Provider = {
   country: string | null;
   services: string[] | null;
   hourly_rate: number | null;
+  time_zone: string;
 };
 
 type PetSummary = {
@@ -61,43 +72,25 @@ type ExistingBooking = {
   status: "pending" | "confirmed" | "completed" | "cancelled";
 };
 
+type ServiceType = "walk" | "sitting" | "training" | "other";
+
+const SERVICE_LABELS: Record<ServiceType, string> = {
+  walk: "Walk",
+  sitting: "Sitting",
+  training: "Training",
+  other: "Other",
+};
+
+const SLOT_MS = 30 * 60_000;
+
 const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function pad2(n: number) {
-  return String(n).padStart(2, "0");
-}
-
-function toLocalDateTimeInputValue(d: Date) {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(
-    d.getDate()
-  )}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
 
 function hmFromTimeString(t: string) {
   return t.slice(0, 5);
 }
 
-function minutesFromHM(hm: string) {
-  const [h, m] = hm.split(":").map(Number);
-  return (h || 0) * 60 + (m || 0);
-}
-
 function rangesOverlap(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date) {
   return aStart < bEnd && aEnd > bStart;
-}
-
-function isSameDay(a: Date, b: Date) {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
-}
-
-function addMinutes(d: Date, mins: number) {
-  const copy = new Date(d);
-  copy.setMinutes(copy.getMinutes() + mins);
-  return copy;
 }
 
 export default function ProviderDetailPage() {
@@ -116,19 +109,14 @@ export default function ProviderDetailPage() {
 
   // Booking form state
   const [selectedPetId, setSelectedPetId] = useState<string>("");
-  const [serviceType, setServiceType] = useState<
-    "walk" | "sitting" | "training" | "other"
-  >("walk");
+  const [serviceType, setServiceType] = useState<ServiceType | "">("");
+  // "YYYY-MM-DDTHH:MM" on the provider's clock, not the visitor's.
   const [startTime, setStartTime] = useState("");
   const [endTime, setEndTime] = useState("");
   const [notes, setNotes] = useState("");
   const [isBooking, setIsBooking] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [bookingSuccess, setBookingSuccess] = useState<string | null>(null);
-
-  // Range selection state (for bubble picker)
-  const [pickedStart, setPickedStart] = useState<Date | null>(null);
-  const [pickedEnd, setPickedEnd] = useState<Date | null>(null);
 
   // Reviews state
   const [reviews, setReviews] = useState<ReviewRow[]>([]);
@@ -167,7 +155,7 @@ export default function ProviderDetailPage() {
       const { data: providerData, error: providerError } = await supabase
         .from("provider_profiles")
         .select(
-          "id, display_name, bio, city, state, country, services, hourly_rate"
+          "id, display_name, bio, city, state, country, services, hourly_rate, time_zone"
         )
         .eq("id", providerId)
         .single();
@@ -180,7 +168,14 @@ export default function ProviderDetailPage() {
       }
 
       const providerRow = providerData as Provider;
+      if (!isValidTimeZone(providerRow.time_zone)) {
+        console.error("Unusable provider time zone:", providerRow.time_zone);
+        setLoadError("Failed to load provider.");
+        setIsLoading(false);
+        return;
+      }
       setProvider(providerRow);
+      setServiceType((providerRow.services?.[0] ?? "") as ServiceType | "");
 
       const { data: petsData, error: petsError } = await supabase
         .from("pets")
@@ -274,19 +269,6 @@ export default function ProviderDetailPage() {
     return parts.join(", ");
   };
 
-  const next7Days = useMemo(() => {
-    const days: Date[] = [];
-    const start = new Date();
-    start.setSeconds(0);
-    start.setMilliseconds(0);
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(start);
-      d.setDate(start.getDate() + i);
-      days.push(d);
-    }
-    return days;
-  }, []);
-
   const weeklySummary = useMemo(() => {
     const active = availability.filter((s) => s.is_active);
     const byDay = new Map<number, AvailabilitySlot[]>();
@@ -302,154 +284,76 @@ export default function ProviderDetailPage() {
     return byDay;
   }, [availability]);
 
-  const getDisabledReason = (t: Date): string | null => {
-    const now = new Date();
-    if (t <= now) return "Past time";
-
-    const weekday = t.getDay();
-    const hm = t.toTimeString().slice(0, 5);
-
-    const daySlots = availability.filter(
-      (s) => s.is_active && s.weekday === weekday
-    );
-    const insideWindow = daySlots.some((s) => {
-      const sStart = hmFromTimeString(s.start_time);
-      const sEnd = hmFromTimeString(s.end_time);
-      return sStart <= hm && sEnd >= hm;
-    });
-    if (!insideWindow) return "Outside provider hours";
-
-    const assumedEnd = addMinutes(t, 30);
-    const overlaps = activeBookings.some((b) => {
-      const bStart = new Date(b.start_time);
-      const bEnd = new Date(b.end_time);
-      if (isNaN(bStart.getTime()) || isNaN(bEnd.getTime())) return false;
-      return rangesOverlap(t, assumedEnd, bStart, bEnd);
-    });
-    if (overlaps) return "Already booked";
-
-    if (pickedStart) {
-      if (!isSameDay(pickedStart, t)) return "Pick an end time on the same day";
-      if (t <= pickedStart) return "End must be after start";
-    }
-
-    return null;
+  const timeZone = provider?.time_zone ?? "UTC";
+  const toInstant = (value: string) => {
+    const [dateKey, time = ""] = value.split("T");
+    return zonedTimeToInstant(dateKey, time, timeZone);
   };
+  const pickedStart = toInstant(startTime);
+  const pickedEnd = toInstant(endTime);
 
-  const isRangeAvailable = (start: Date, end: Date) => {
-    if (!provider) return false;
-    if (end <= start) return false;
+  const isBooked = (start: Date, end: Date) =>
+    activeBookings.some((b) =>
+      rangesOverlap(start, end, new Date(b.start_time), new Date(b.end_time))
+    );
 
-    const weekday = start.getDay();
-    if (weekday !== end.getDay() || !isSameDay(start, end)) return false;
+  // With only a start picked, a later time that day is a candidate end.
+  // Any other click starts a new selection.
+  const isEndCandidate = (t: Date) =>
+    pickedStart !== null &&
+    pickedEnd === null &&
+    t > pickedStart &&
+    wallClock(t, timeZone).dateKey === wallClock(pickedStart, timeZone).dateKey;
 
-    const slots = availability
-      .filter((s) => s.is_active && s.weekday === weekday)
-      .map((s) => ({
-        startHM: hmFromTimeString(s.start_time),
-        endHM: hmFromTimeString(s.end_time),
-      }));
-
-    if (slots.length === 0) return false;
-
-    const startHM = start.toTimeString().slice(0, 5);
-    const endHM = end.toTimeString().slice(0, 5);
-
-    const fitsWindow = slots.some((s) => s.startHM <= startHM && s.endHM >= endHM);
-    if (!fitsWindow) return false;
-
-    const overlap = activeBookings.some((b) => {
-      const bStart = new Date(b.start_time);
-      const bEnd = new Date(b.end_time);
-      if (isNaN(bStart.getTime()) || isNaN(bEnd.getTime())) return false;
-      return rangesOverlap(start, end, bStart, bEnd);
-    });
-
-    return !overlap;
+  const getDisabledReason = (t: Date): string | null => {
+    if (t <= new Date()) return "Past time";
+    const asEnd = isEndCandidate(t);
+    const start = asEnd ? pickedStart! : t;
+    const end = asEnd ? t : new Date(t.getTime() + SLOT_MS);
+    if (!fitsAvailability(start, end, availability, timeZone)) {
+      return "Outside provider hours";
+    }
+    return isBooked(start, end) ? "Already booked" : null;
   };
 
   const pickerDays = useMemo(() => {
-    const increment = 30;
     const now = new Date();
-    const activeAvail = availability.filter((s) => s.is_active);
-
-    return next7Days.map((day) => {
-      const weekday = day.getDay();
-      const dateKey = `${day.getFullYear()}-${pad2(day.getMonth() + 1)}-${pad2(
-        day.getDate()
-      )}`;
-      const label = `${dayNames[weekday]} ${pad2(day.getMonth() + 1)}/${pad2(
-        day.getDate()
-      )}`;
-
-      const times: Date[] = [];
-
-      const dayAvail = activeAvail.filter((a) => a.weekday === weekday);
-      for (const a of dayAvail) {
-        const aStartHM = hmFromTimeString(a.start_time);
-        const aEndHM = hmFromTimeString(a.end_time);
-        const aStartMin = minutesFromHM(aStartHM);
-        const aEndMin = minutesFromHM(aEndHM);
-
-        for (let m = aStartMin; m <= aEndMin; m += increment) {
-          const t = new Date(day);
-          t.setHours(Math.floor(m / 60), m % 60, 0, 0);
-          if (t <= now) continue;
-          times.push(t);
-        }
-      }
-
-      const uniq = Array.from(
-        new Map(times.map((t) => [t.getTime(), t])).values()
-      ).sort((a, b) => a.getTime() - b.getTime());
-
-      return { dateKey, label, day, times: uniq.slice(0, 40) };
+    const today = wallClock(now, timeZone).dateKey;
+    return Array.from({ length: 7 }, (_, i) => {
+      const dateKey = addDays(today, i);
+      const [, month, day] = dateKey.split("-");
+      const weekday = new Date(`${dateKey}T00:00:00Z`).getUTCDay();
+      return {
+        dateKey,
+        label: `${dayNames[weekday]} ${month}/${day}`,
+        times: slotTimes(dateKey, availability, timeZone).filter((t) => t > now),
+      };
     });
-  }, [availability, next7Days]);
+  }, [availability, timeZone]);
 
   const handleTimeBubbleClick = (time: Date) => {
     setBookingError(null);
     setBookingSuccess(null);
 
-    const reason = getDisabledReason(time);
-    if (reason) return;
-
-    if (!pickedStart || (!isSameDay(pickedStart, time) || time <= pickedStart)) {
-      setPickedStart(time);
-      setPickedEnd(null);
-      setStartTime(toLocalDateTimeInputValue(time));
+    const shown = wallClock(time, timeZone);
+    const value = `${shown.dateKey}T${shown.time}`;
+    if (isEndCandidate(time)) {
+      setEndTime(value);
+    } else {
+      setStartTime(value);
       setEndTime("");
-      return;
     }
-
-    const start = pickedStart;
-    const end = time;
-
-    if (!isRangeAvailable(start, end)) {
-      setBookingError(
-        "That time range isn't available (outside schedule or conflicts). Pick a different end time."
-      );
-      return;
-    }
-
-    setPickedEnd(end);
-    setStartTime(toLocalDateTimeInputValue(start));
-    setEndTime(toLocalDateTimeInputValue(end));
   };
 
-  const canSubmitBooking = useMemo(() => {
-    if (!userId) return false;
-    if (!provider) return false;
-    if (!selectedPetId) return false;
-    if (!startTime || !endTime) return false;
-
-    const s = new Date(startTime);
-    const e = new Date(endTime);
-    if (isNaN(s.getTime()) || isNaN(e.getTime())) return false;
-    if (e <= s) return false;
-
-    return true;
-  }, [userId, provider, selectedPetId, startTime, endTime]);
+  const canSubmitBooking = Boolean(
+    userId &&
+      provider &&
+      selectedPetId &&
+      serviceType &&
+      pickedStart &&
+      pickedEnd &&
+      pickedEnd > pickedStart
+  );
 
   const handleCreateBooking = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -467,10 +371,10 @@ export default function ProviderDetailPage() {
       return;
     }
 
-    const start = new Date(startTime);
-    const end = new Date(endTime);
+    const start = pickedStart;
+    const end = pickedEnd;
 
-    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+    if (!start || !end) {
       setBookingError("Invalid date/time format.");
       return;
     }
@@ -514,6 +418,8 @@ export default function ProviderDetailPage() {
 
       setBookingSuccess("Booking request sent! The provider will review it.");
       setNotes("");
+      setStartTime("");
+      setEndTime("");
 
       setActiveBookings((prev) => [
         ...prev,
@@ -668,7 +574,7 @@ export default function ProviderDetailPage() {
                       Hourly rate
                     </dt>
                     <dd className="mt-1 text-lg font-semibold text-foreground">
-                      ${provider.hourly_rate.toFixed(0)} per hour
+                      {formatRate(provider.hourly_rate)} per hour
                     </dd>
                   </div>
                 )}
@@ -727,7 +633,7 @@ export default function ProviderDetailPage() {
 
           <PageSection
             title="Availability"
-            description="Availability windows currently offered each week."
+            description={`Availability windows currently offered each week, in ${timeZoneLabel(timeZone)}.`}
           >
             <Card>
               <CardContent>
@@ -833,7 +739,8 @@ export default function ProviderDetailPage() {
                         Pick a time range (next 7 days)
                       </legend>
                       <p className="mb-3 text-xs text-muted-foreground">
-                        Pick a start time, then pick an end time.
+                        Pick a start time, then pick an end time. All times are in
+                        the provider’s time zone ({timeZoneLabel(timeZone)}).
                       </p>
 
                       <div className="max-h-80 space-y-4 overflow-y-auto pr-1">
@@ -858,23 +765,16 @@ export default function ProviderDetailPage() {
                               <div className="flex flex-wrap gap-2">
                                 {d.times.map((t) => {
                                   const isStart =
-                                    pickedStart &&
-                                    isSameDay(pickedStart, t) &&
-                                    t.getTime() === pickedStart.getTime();
-
+                                    t.getTime() === pickedStart?.getTime();
                                   const isEnd =
-                                    pickedEnd &&
-                                    isSameDay(pickedEnd, t) &&
-                                    t.getTime() === pickedEnd.getTime();
-
+                                    t.getTime() === pickedEnd?.getTime();
                                   const inRange =
                                     pickedStart &&
                                     pickedEnd &&
-                                    isSameDay(pickedStart, t) &&
                                     t > pickedStart &&
                                     t < pickedEnd;
 
-                                  const label = `${pad2(t.getHours())}:${pad2(t.getMinutes())}`;
+                                  const label = wallClock(t, timeZone).time;
 
                                   const disabledReason = getDisabledReason(t);
                                   const disabled = Boolean(disabledReason);
@@ -886,7 +786,7 @@ export default function ProviderDetailPage() {
                                       size="sm"
                                       disabled={disabled}
                                       variant={isStart || isEnd ? "default" : "outline"}
-                                      aria-pressed={Boolean(isStart || isEnd)}
+                                      aria-pressed={isStart || isEnd}
                                       className={[
                                           "min-h-9 rounded-full px-3 text-xs",
                                           inRange
@@ -944,15 +844,14 @@ export default function ProviderDetailPage() {
                             className="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
                         value={serviceType}
                         onChange={(e) =>
-                          setServiceType(
-                            e.target.value as "walk" | "sitting" | "training" | "other"
-                          )
+                          setServiceType(e.target.value as ServiceType)
                         }
                       >
-                        <option value="walk">Walk</option>
-                        <option value="sitting">Sitting</option>
-                        <option value="training">Training</option>
-                        <option value="other">Other</option>
+                        {((provider.services ?? []) as ServiceType[]).map((service) => (
+                          <option key={service} value={service}>
+                            {SERVICE_LABELS[service] ?? service}
+                          </option>
+                        ))}
                       </select>
                         </div>
                     </div>

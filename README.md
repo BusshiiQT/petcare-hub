@@ -48,7 +48,7 @@ Verifies the user’s Supabase access token
 
 Confirms pet ownership
 
-Validates provider availability windows
+Validates provider availability windows in the provider's own time zone
 
 Detects overlapping bookings
 
@@ -176,6 +176,10 @@ SUPABASE_SERVICE_ROLE_KEY=
 Run locally:
 
 npm run dev
+
+Test the booking time rules:
+
+npm test
 
 Deployment Notes
 

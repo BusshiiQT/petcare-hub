@@ -32,7 +32,9 @@ export default function SignUpPage() {
     setIsLoading(false);
 
     if (error) {
-      setErrorMsg("Unable to create your account. Please try again.");
+      setErrorMsg(error.code === "weak_password"
+        ? error.message
+        : "Unable to create your account. Please try again.");
       return;
     }
 

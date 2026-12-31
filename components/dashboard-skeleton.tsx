@@ -5,7 +5,7 @@ export function DashboardSkeleton() {
   return (
     <div className="grid gap-6">
       {/* Top row */}
-      <div className="grid gap-6 md:grid-cols-[2fr,1.5fr]">
+      <div className="grid gap-6 md:grid-cols-[2fr_1.5fr]">
         <Card>
           <CardHeader>
             <Skeleton className="h-6 w-48" />

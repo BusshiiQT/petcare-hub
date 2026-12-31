@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseBrowser";
 import { requireUser } from "@/lib/requireUser";
+import { formatRate } from "@/lib/utils";
 
 import { PageShell } from "@/components/app/page-shell";
 import { PageHeader } from "@/components/app/page-header";
@@ -159,7 +160,7 @@ export default function ProvidersPage() {
                       )}
                       {p.hourly_rate != null && (
                         <span className="shrink-0 text-sm font-medium text-foreground">
-                          ${p.hourly_rate.toFixed(0)}/hr
+                          {formatRate(p.hourly_rate)}/hr
                         </span>
                       )}
                     </div>
