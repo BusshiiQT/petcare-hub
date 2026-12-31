@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { supabase } from "@/lib/supabaseBrowser";
 import { requireUser } from "@/lib/requireUser";
+import { isValidTimeZone, timeZoneLabel } from "@/lib/booking-time";
 
 import { PageShell } from "@/components/app/page-shell";
 import { PageHeader } from "@/components/app/page-header";
@@ -28,6 +29,7 @@ import { Input } from "@/components/ui/input";
 type ProviderProfile = {
   id: string;
   display_name: string;
+  time_zone: string;
 };
 
 type AvailabilityRow = {
@@ -84,7 +86,7 @@ export default function ProviderAvailabilityPage() {
         // Load provider profile for this user
         const { data: providerData, error: providerError } = await supabase
           .from("provider_profiles")
-          .select("id, display_name")
+          .select("id, display_name, time_zone")
           .eq("user_id", user.id)
           .maybeSingle();
 
@@ -314,7 +316,7 @@ export default function ProviderAvailabilityPage() {
           <Button
             variant="outline"
             className="h-auto min-h-9 whitespace-normal rounded-full py-2 text-center"
-            onClick={() => router.push("/providers")}
+            onClick={() => router.push("/provider")}
           >
             Back to dashboard
           </Button>
@@ -329,7 +331,7 @@ export default function ProviderAvailabilityPage() {
       {/* Weekly grid */}
       <PageSection
         title="Weekly schedule"
-        description="Manage each day’s booking windows and availability status."
+        description={`Manage each day’s booking windows. Times are in ${isValidTimeZone(provider.time_zone) ? timeZoneLabel(provider.time_zone) : provider.time_zone}, which you can change on your profile.`}
       >
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {dayNames.map((label, dayIndex) => {
@@ -416,7 +418,7 @@ export default function ProviderAvailabilityPage() {
         <Card className="max-w-xl">
           <CardContent>
             <form
-              className="grid gap-3 md:grid-cols-[1.2fr,1fr,1fr] md:items-end"
+              className="grid gap-3 md:grid-cols-[1.2fr_1fr_1fr] md:items-end"
               onSubmit={handleAddSlot}
             >
               <div className="space-y-1 md:col-span-1">

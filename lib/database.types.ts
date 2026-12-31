@@ -203,6 +203,7 @@ export type Database = {
           is_active: boolean
           services: string[] | null
           state: string | null
+          time_zone: string
           updated_at: string | null
           user_id: string
         }
@@ -217,6 +218,7 @@ export type Database = {
           is_active?: boolean
           services?: string[] | null
           state?: string | null
+          time_zone?: string
           updated_at?: string | null
           user_id: string
         }
@@ -231,6 +233,7 @@ export type Database = {
           is_active?: boolean
           services?: string[] | null
           state?: string | null
+          time_zone?: string
           updated_at?: string | null
           user_id?: string
         }
@@ -318,6 +321,14 @@ export type Database = {
           booking_id: string
           full_name: string
           owner_id: string
+        }[]
+      }
+      get_provider_booking_pets: {
+        Args: { booking_ids: string[] }
+        Returns: {
+          booking_id: string
+          name: string
+          type: string
         }[]
       }
       transition_provider_booking: {

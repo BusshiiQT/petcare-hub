@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseBrowser";
 import { requireUser } from "@/lib/requireUser";
+import { timeZoneLabel } from "@/lib/booking-time";
 
 import { PageShell } from "@/components/app/page-shell";
 import { PageHeader } from "@/components/app/page-header";
@@ -26,6 +27,7 @@ type ProviderProfile = {
   country: string | null;
   services: string[]; // e.g. ["walk", "sitting"]
   hourly_rate: number | null;
+  time_zone: string;
   is_active: boolean;
 };
 
@@ -34,6 +36,19 @@ const SERVICE_OPTIONS = [
   { value: "sitting", label: "Pet sitting" },
   { value: "training", label: "Training" },
 ];
+
+const US_TIME_ZONES = [
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Phoenix",
+  "America/Los_Angeles",
+  "America/Anchorage",
+  "Pacific/Honolulu",
+];
+const OTHER_TIME_ZONES = Intl.supportedValuesOf("timeZone").filter(
+  (zone) => !US_TIME_ZONES.includes(zone)
+);
 
 export default function ProviderProfilePage() {
   const router = useRouter();
@@ -63,7 +78,7 @@ export default function ProviderProfilePage() {
       const { data, error } = await supabase
         .from("provider_profiles")
         .select(
-          "id, user_id, display_name, bio, city, state, country, services, hourly_rate, is_active"
+          "id, user_id, display_name, bio, city, state, country, services, hourly_rate, time_zone, is_active"
         )
         .eq("user_id", user.id)
         .maybeSingle();
@@ -82,6 +97,7 @@ export default function ProviderProfilePage() {
           country: data.country,
           services: data.services ?? [],
           hourly_rate: data.hourly_rate,
+          time_zone: data.time_zone,
           is_active: data.is_active,
         });
       } else {
@@ -96,6 +112,7 @@ export default function ProviderProfilePage() {
           country: "",
           services: [],
           hourly_rate: null,
+          time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           is_active: true,
         });
       }
@@ -134,6 +151,7 @@ export default function ProviderProfilePage() {
       country: profile.country,
       services: profile.services,
       hourly_rate: profile.hourly_rate,
+      time_zone: profile.time_zone,
       is_active: profile.is_active,
     };
 
@@ -333,6 +351,47 @@ export default function ProviderProfilePage() {
                   />
                 </div>
               </div>
+
+              <div className="mt-4 space-y-2">
+                <label
+                  htmlFor="time-zone"
+                  className="block text-sm font-medium text-foreground"
+                >
+                  Time zone
+                </label>
+                <select
+                  id="time-zone"
+                  className="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
+                  value={profile.time_zone}
+                  onChange={(e) =>
+                    setProfile({ ...profile, time_zone: e.target.value })
+                  }
+                >
+                  <optgroup label="United States">
+                    {US_TIME_ZONES.map((zone) => (
+                      <option key={zone} value={zone}>
+                        {timeZoneLabel(zone)}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="All time zones">
+                    {!US_TIME_ZONES.includes(profile.time_zone) &&
+                      !OTHER_TIME_ZONES.includes(profile.time_zone) && (
+                        <option value={profile.time_zone}>
+                          {profile.time_zone}
+                        </option>
+                      )}
+                    {OTHER_TIME_ZONES.map((zone) => (
+                      <option key={zone} value={zone}>
+                        {zone.replaceAll("_", " ")}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+                <p className="text-xs text-muted-foreground">
+                  Your weekly availability uses this time zone.
+                </p>
+              </div>
             </CardContent>
           </Card>
         </PageSection>
@@ -378,7 +437,7 @@ export default function ProviderProfilePage() {
                   id="hourly-rate"
                   type="number"
                   min="0"
-                  step="1"
+                  step="0.01"
                   value={profile.hourly_rate ?? ""}
                   onChange={(e) =>
                     setProfile({

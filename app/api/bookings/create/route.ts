@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/database.types";
+import { fitsAvailability, isValidTimeZone, wallClock } from "@/lib/booking-time";
 
 type ServiceType = "walk" | "sitting" | "training" | "other";
 
@@ -126,7 +127,7 @@ export async function POST(req: Request) {
     }
 
     const { data: provider, error: providerError } = await admin
-      .from("provider_profiles").select("is_active, services")
+      .from("provider_profiles").select("is_active, services, time_zone")
       .eq("id", body.providerProfileId).maybeSingle();
     if (providerError) {
       return NextResponse.json({ ok: false, error: "Failed to validate provider." }, { status: 500 });
@@ -165,12 +166,20 @@ export async function POST(req: Request) {
       );
     }
 
-    // 1) Availability check
-    const weekday = start.getDay(); // 0-6
+    // 1) Availability check, on the provider's clock rather than the server's
+    const timeZone = provider.time_zone;
+    if (!isValidTimeZone(timeZone)) {
+      console.error("Provider has an unusable time zone:", body.providerProfileId, timeZone);
+      return NextResponse.json(
+        { ok: false, error: "Failed to check availability." },
+        { status: 500 }
+      );
+    }
+    const { weekday } = wallClock(start, timeZone);
 
     const { data: availRows, error: availError } = await admin
       .from("provider_availability")
-      .select("start_time, end_time, is_active")
+      .select("weekday, start_time, end_time, is_active")
       .eq("provider_profile_id", body.providerProfileId)
       .eq("weekday", weekday)
       .eq("is_active", true);
@@ -189,16 +198,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const startHM = start.toTimeString().slice(0, 5);
-    const endHM = end.toTimeString().slice(0, 5);
-
-    const fitsWindow = availRows.some((slot) => {
-      const slotStart = (slot.start_time as string).slice(0, 5);
-      const slotEnd = (slot.end_time as string).slice(0, 5);
-      return slotStart <= startHM && slotEnd >= endHM;
-    });
-
-    if (!fitsWindow) {
+    if (!fitsAvailability(start, end, availRows, timeZone)) {
       return NextResponse.json(
         { ok: false, error: "Provider isn't available for that time range." },
         { status: 400 }

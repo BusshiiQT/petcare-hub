@@ -85,11 +85,7 @@ export default function ProviderBookingsPage() {
             status,
             start_time,
             end_time,
-            notes,
-            pet:pet_id (
-              name,
-              type
-            )
+            notes
           `
           )
           .eq("provider_profile_id", providerProfile.id)
@@ -98,16 +94,23 @@ export default function ProviderBookingsPage() {
         if (error) throw error;
 
         const rows = data || [];
-        const { data: identities, error: identityError } = await supabase.rpc(
-          "get_provider_booking_owner_identity",
-          { booking_ids: rows.map((booking) => booking.id) }
-        );
+        const booking_ids = rows.map((booking) => booking.id);
+        const [
+          { data: identities, error: identityError },
+          { data: petRows, error: petError },
+        ] = await Promise.all([
+          supabase.rpc("get_provider_booking_owner_identity", { booking_ids }),
+          supabase.rpc("get_provider_booking_pets", { booking_ids }),
+        ]);
         if (identityError) throw identityError;
+        if (petError) throw petError;
+        const pets = new Map((petRows || []).map((pet) => [pet.booking_id, pet]));
         const owners = new Map(
           (identities || []).map((identity) => [identity.booking_id, identity])
         );
         setBookings(rows.map((booking) => ({
           ...booking,
+          pet: pets.get(booking.id) ?? null,
           owner: owners.get(booking.id) ?? null,
         })) as BookingRow[]);
       } catch (err) {
